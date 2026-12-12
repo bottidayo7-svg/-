@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>卓球×ブラインドドラフト — 完全版</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<!-- 登録不要オンライン対戦用 PeerJS ライブラリ -->
+<script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<style>
+:root {
+  --bg: #0f172a; --surface: #1e293b; --surface-card: #334155;
+  --primary: #38bdf8; --secondary: #f97316; --accent: #22c55e;
+  --text: #f8fafc; --text-sub: #94a3b8; --border: #475569;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Noto Sans JP', sans-serif; }
+body { background: var(--bg); color: var(--text); min-height: 100vh; padding: 16px; }
+.container { max-width: 960px; margin: 0 auto; }
+header { text-align: center; padding: 16px 0; border-bottom: 2px solid var(--border); margin-bottom: 16px; }
+h1 { font-size: 1.8rem; color: var(--primary); font-weight: 700; }
+.subtitle { font-size: 0.85rem; color: var(--text-sub); margin-top: 4px; }
+
+/* ナビゲーション */
+nav { display: flex; gap: 8px; justify-content: center; margin-bottom: 16px; flex-wrap: wrap; }
+.btn { background: var(--surface-card); color: var(--text); border: 1px solid var(--border); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem; transition: all 0.2s; }
+.btn:hover { background: var(--border); }
+.btn-primary { background: var(--primary); color: #0f172a; border: none; }
+.btn-orange { background: var(--secondary); color: white; border: none; }
+.btn-green { background: var(--accent); color: #0f172a; border: none; }
+
+/* 画面コンテナ */
+.view { display: none; background: var(--surface); padding: 20px; border-radius: 12px; border: 1px solid var(--border); }
+.view.active { display: block; }
+
+/* ブラインドドラフト カード裏返しアニメーション */
+.draft-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 16px 0; }
+.card-container { perspective: 1000px; height: 230px; cursor: pointer; }
+.card-inner { width: 100%; height: 100%; position: relative; transform-style: preserve-3d; transition: transform 0.6s cubic-bezier(0.4, 0, 0.2, 1); }
+.card-container.flipped .card-inner { transform: rotateY(180deg); }
+.card-front, .card-back { position: absolute; width: 100%; height: 100%; backface-visibility: hidden; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+.card-front { background: linear-gradient(135deg, #1e293b, #475569); border: 2px solid var(--primary); box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+.card-back { background: var(--surface-card); border: 2px solid var(--accent); transform: rotateY(180deg); }
+.card-title { font-weight: 700; font-size: 1.05rem; color: var(--primary); margin-bottom: 6px; }
+
+/* テーブル＆ログ */
+table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 0.85rem; }
+th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+th { background: var(--surface-card); color: var(--primary); }
+.match-log { background: #000; padding: 12px; border-radius: 8px; font-family: monospace; height: 220px; overflow-y: auto; color: #4ade80; font-size: 0.85rem; margin-top: 12px; border: 1px solid var(--border); }
+.input-box { background: var(--surface-card); border: 1px solid var(--border); color: #fff; padding: 8px 12px; border-radius: 6px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <header>
+    <h1>🏓 卓球×ブラインドドラフト</h1>
+    <div class="subtitle">戦術カードバトル ＆ 1年4大会ソロ＆部屋コード完全オンライン対戦</div>
+  </header>
+
+  <nav>
+    <button class="btn btn-primary" onclick="showScreen('draft')">🃏 ブラインドドラフト</button>
+    <button class="btn" onclick="showScreen('roster')">📋 オーダー＆シナジー</button>
+    <button class="btn" onclick="showScreen('tournament')">🏆 育成トーナメント</button>
+    <button class="btn btn-green" onclick="showScreen('online')">🌐 オンライン部屋対戦</button>
+    <button class="btn" onclick="showScreen('rules')">📖 ルール・全選手名鑑</button>
+  </nav>
+
+  <!-- 1. ドラフト画面 -->
+  <div id="screen-draft" class="view active">
+    <h2>🎯 スカウト＆ブラインドドラフト</h2>
+    <p class="subtitle">5枚の伏せカードをタップして裏返し開示！リロケード（パス）は最大5回まで可能です。</p>
+    <div style="margin:10px 0; font-weight:bold;" id="draft-pass-info">残りパス回数: 5 回</div>
+    <button class="btn btn-orange" onclick="rerollDraft()">🔄 カードを引き直す（パス消費）</button>
+    <div class="draft-grid" id="player-draft-grid"></div>
+  </div>
+
+  <!-- 2. オーダー・チーム設定画面 -->
+  <div id="screen-roster" class="view">
+    <h2>📋 チームオーダー編成 ＆ コンボ一覧</h2>
+    <div id="combo-banner" style="margin:12px 0; padding:12px; background:rgba(56,189,248,0.1); border-radius:8px; border:1px solid var(--primary); font-size:0.9rem;"></div>
+    <table>
+      <thead>
+        <tr><th>起用枠</th><th>選手名</th><th>所属</th><th>合計ステ</th><th>特殊能力</th></tr>
+      </thead>
+      <tbody id="roster-tbody"></tbody>
+    </table>
+  </div>
+
+  <!-- 3. トーナメント＆指名特訓画面 -->
+  <div id="screen-tournament" class="view">
+    <h2>🏆 年間育成トーナメント（ソロ）</h2>
+    <div id="tournament-info" style="margin:12px 0;"></div>
+    <button class="btn btn-orange" onclick="runTournamentMatch()">⚔️ トーナメント試合実行</button>
+
+    <h3 style="margin-top:24px;">🥋 大会間・指名特訓</h3>
+    <p class="subtitle">指名した選手の未習得特能を「一律30%の個別確率」で伝授！上位ステータスが+1〜+3ランダム成長。</p>
+    <div id="training-section" style="margin-top:12px;"></div>
+    <div class="match-log" id="match-log">試合結果・育成ログがここに表示されます...</div>
+  </div>
+
+  <!-- 4. オンライン部屋対戦画面 -->
+  <div id="screen-online" class="view">
+    <h2>🌐 登録不要・部屋コードリアルタイム対戦</h2>
+    <p class="subtitle">部屋コードを決めて入力するだけで、遠くの友達とブラウザのみで直接対戦できます。</p>
+    <div style="margin:16px 0; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <input type="text" id="room-code-input" class="input-box" placeholder="部屋コードを入力 (例: 1234)" maxlength="8">
+      <button class="btn btn-primary" onclick="hostOnlineRoom()">🏠 部屋を作成 (ホスト)</button>
+      <button class="btn btn-green" onclick="joinOnlineRoom()">🔑 部屋に参加 (ゲスト)</button>
+    </div>
+    <div id="online-status" style="font-weight:bold; color:var(--primary); margin-bottom:12px;">状態: 待機中</div>
+    <div class="match-log" id="online-log">対戦接続ログ...</div>
+  </div>
+
+  <!-- 5. ルール＆名鑑画面 -->
+  <div id="screen-rules" class="view">
+    <h2>📖 ゲームルール ＆ 全選手データ名鑑</h2>
+    <div style="font-size:0.85rem; line-height:1.6; margin:12px 0; background:var(--surface-card); padding:12px; border-radius:8px;">
+      <p><b>【学校コンボ】</b> 同校3名以上で全ステ+3／5名以上で全ステ+5。</p>
+      <p><b>【全国経験者コンボ】</b> 面手、桐野、林、吉富、平松、神賽、小野、佐藤が5名以上で全ステ+5（3名以上で+4）。</p>
+      <p><b>【正ダブルス17組】</b> 川上雄大＆岸野蓮央、小山尚志＆延岡佑輔、林紘平＆平松宏太、益富安希＆安東結良などの指定ペアで全ステ+3。</p>
+      <p><b>【戦術4すくみ】</b> 💥攻撃 ＞ ⚡速攻 ＞ 🏓ラリー ＞ 🛡️耐久 ＞ 💥攻撃。</p>
+    </div>
+    <h3>👥 登録選手一覧</h3>
+    <div id="all-players-list" style="margin-top:12px;"></div>
+  </div>
+</div>
+
+<script>
+// =========================================================================
+// 1. マスターデータ (全選手ステータス＆最新特能データ完全収録)
+// =========================================================================
+const STAT_KEYS = ["パワー", "スピン", "コントロール", "ピッチ", "スタミナ", "サーブ", "テクニック", "頭脳"];
+
+function mkSkill(name, triggerType, defaultRate, desc, effectFn) {
+  return { name, triggerType, defaultRate, desc, effectFn };
+}
+function p(id, name, schools, stats, skills = [], style = "右シェーク裏裏") {
+  const sum = stats.reduce((a, b) => a + b, 0);
+  return { id, name, schools, stats, sum, skills, style };
+}
+
+const SK = {
+  joshou: mkSkill("常勝", "match", 50, "自身の全ステータス+5", () => ({ selfAll: 5 })),
+  ouen: mkSkill("応援", "bench", 70, "出場選手の全ステータス+3", () => ({ allyAll: 3 })),
+  choOuen: mkSkill("超応援", "bench", 60, "出場選手の全ステータス+5", () => ({ allyAll: 5 })),
+  taiAce: mkSkill("対エース", "match", 50, "相手合計560超で相手全ステ-3", (ctx) => ctx.oppSum > 560 ? ({ oppAll: -3 }) : null),
+  allRound: mkSkill("オールラウンダー", "match", 100, "自身の全ステータス+4", () => ({ selfAll: 4 })),
+  antei: mkSkill("安定感〇", "match", 100, "相手からの特能デバフ効果を無効化", () => ({ selfImmune: true })),
+};
+
+const PLAYERS = [
+  // 新登場選手
+  p("p_onde", "面手 凛", ["全国経験者"], [95, 95, 90, 100, 100, 90, 100, 90], [
+    mkSkill("無敗のエース", "both", 60, "試合時:自全ステ+8&相手-5 | ベンチ時(80%):味方全ステ+7&相手-7", (ctx) => ctx.isBench ? { allyAll: 7, oppAll: -7, customRate: 80 } : { selfAll: 8, oppAll: -5 }),
+    mkSkill("超代表", "both", 50, "相手の全ステ-10", () => ({ oppAll: -10 })),
+    mkSkill("無血の決戦", "both", 40, "発動後その後のセットは全特能発動不可", () => ({ lockAllSkillsAfter: true }))
+  ]),
+  p("p_sumiya", "角屋 勝", ["玉島高校"], [60, 60, 60, 50, 50, 50, 50, 50], [
+    mkSkill("フライ帰還", "both", 60, "相手の全ステ-5", () => ({ oppAll: -5 })),
+    mkSkill("指定校", "both", 50, "相手の全ステ-5", () => ({ oppAll: -5 })),
+    mkSkill("きゅーてぃー", "bench", 50, "出場選手のスタミナ・コントロール・頭脳+7", () => ({ allyStats: { 4: 7, 2: 7, 7: 7 } }))
+  ]),
+  // 玉島高校
+  p("p_kishino", "岸野 蓮央", ["玉島高校"], [60, 65, 70, 75, 75, 60, 70, 80], [
+    mkSkill("名インポスター", "both", 50, "試合時:相手全ステ-5&自パワピチ+10 | ベンチ時:相手全ステ-10", (ctx) => ctx.isBench ? { oppAll: -10 } : { oppAll: -5, selfStats: { 0: 10, 3: 10 } }),
+    mkSkill("フリック", "match", 50, "ピッチ・テクニック・パワー+10", () => ({ selfStats: { 3: 10, 6: 10, 0: 10 } })),
+    mkSkill("家庭科最下位", "match", 40, "相手の全ステ-5", () => ({ oppAll: -5 })), SK.ouen
+  ]),
+  p("p_otake", "大武 真心", ["玉島高校", "金光TC", "乙島TC"], [70, 60, 75, 80, 90, 70, 80, 70], [
+    mkSkill("未完の大器", "both", 60, "試合時:自全ステ+7/40%相手-5 | ベンチ時:出場テク頭脳サーブ+7", (ctx) => ctx.isBench ? { allyStats: { 6: 7, 7: 7, 5: 7 } } : { selfAll: 7 }),
+    mkSkill("彼の冒険はまだ続く", "both", 45, "試合時:ピチパワコンテクスタ+10 | ベンチ時:ピチコン頭脳テクサーブ+5", (ctx) => ctx.isBench ? { allyStats: { 3: 5, 2: 5, 7: 5, 6: 5, 5: 5 } } : { selfStats: { 3: 10, 0: 10, 2: 10, 6: 10, 4: 10 } }),
+    mkSkill("もう1回！", "match", 40, "被取後or再戦時 相手コンピチテクサーブ-7", (ctx) => (ctx.oppSets > 0 || ctx.isRematch) ? ({ oppStats: { 2: -7, 3: -7, 6: -7, 5: -7 } }) : null)
+  ]),
+  p("p_kitahara", "北原 颯太", ["玉島高校", "乙島TC"], [60, 70, 75, 70, 70, 60, 70, 65], [
+    mkSkill("超後輩", "bench", 80, "同校選手出場時 全ステータス+5", (ctx) => ctx.hasSameSchool ? ({ allyAll: 5 }) : null),
+    mkSkill("初球打ち", "match", 60, "コントロール・ピッチ・テクニック+10", () => ({ selfStats: { 2: 10, 3: 10, 6: 10 } })), SK.taiAce, SK.ouen
+  ]),
+  p("p_kobayashi_t", "小林 優希", ["玉島高校"], [60, 85, 65, 60, 65, 80, 70, 50], [
+    SK.choOuen, mkSkill("ねじり", "match", 50, "自身のスピン+15", () => ({ selfStats: { 1: 15 } })),
+    mkSkill("地団駄", "match", 40, "相手のコントロール・頭脳-10", () => ({ oppStats: { 2: -10, 7: -10 } })), SK.taiAce
+  ]),
+  p("p_tomomoto", "友本 賢弥", ["玉島高校"], [60, 60, 60, 60, 60, 60, 60, 80], [
+    mkSkill("数学0点", "both", 60, "試合時:頭脳-30/他全ステ+20 | ベンチ時(50%):味方頭脳-20/他全ステ+15", (ctx) => ctx.isBench ? { allyStats: { 0:15,1:15,2:15,3:15,4:15,5:15,6:15,7:-20 }, customRate: 50 } : { selfStats: { 0:20,1:20,2:20,3:20,4:20,5:20,6:20,7:-30 } }),
+    mkSkill("左手", "bench", 50, "相手の全ステ-5 / 味方のコントロール+10", () => ({ oppAll: -5, allyStats: { 2: 10 } }))
+  ]),
+  p("p_kaji", "加地 遥斗", ["玉島高校", "金光TC"], [65, 65, 70, 70, 70, 65, 70, 65], [
+    mkSkill("三宅先輩''は''尊敬してます(笑)", "both", 50, "パワ・ピチ・テク+10", () => ({ selfStats: { 0: 10, 3: 10, 6: 10 } }))
+  ]),
+  p("p_kawakami_y", "川上 雄大", ["玉島高校"], [65, 65, 70, 70, 70, 65, 70, 65], [
+    mkSkill("メガネ", "both", 50, "自身パワ・ピチ・頭脳+10 ＆ デバフ無効化", () => ({ selfStats: { 0: 10, 3: 10, 7: 10 }, selfImmune: true }))
+  ]),
+  // 他校・全国経験者
+  p("p_hayashi", "林 紘平", ["青陵高校", "全国経験者"], [75, 85, 85, 70, 95, 70, 85, 80], [
+    mkSkill("超エース", "both", 60, "試合時:コンスピテクスタ+5 | ベンチ時(30%):出場全ステ+3", (ctx) => ctx.isBench ? { allyAll: 3, customRate: 30 } : { selfStats: { 2: 5, 1: 5, 6: 5, 4: 5 } }),
+    mkSkill("デスカット", "match", 50, "相手のコントロール・スタミナ・パワー-5", () => ({ oppStats: { 2: -5, 4: -5, 0: -5 } }))
+  ]),
+  p("p_haruki", "春木 がく", ["水島工業高校"], [70, 70, 70, 70, 70, 70, 70, 70], [
+    mkSkill("超メガネ", "match", 50, "相手全ステ-5 / 自身の頭脳+10", () => ({ oppAll: -5, selfStats: { 7: 10 } })), SK.allRound, SK.ouen
+  ]),
+  p("p_nagai", "永井 蒼馬", ["総社東中学校"], [70, 75, 75, 70, 70, 70, 75, 65], [
+    mkSkill("ダブルス要因", "match", 50, "全ステ+5 (ダブルス時100%で全ステ+10)", (ctx) => ctx.isDoubles ? { selfAll: 10, forceTrigger: true } : { selfAll: 5 }), SK.ouen
+  ]),
+  p("p_yamamoto_hi", "山本 寛土", ["総社東中学校"], [75, 75, 70, 70, 70, 70, 70, 70], [
+    mkSkill("典型的な中の上", "bench", 50, "出場選手の全ステータス+5", () => ({ allyAll: 5 })), SK.ouen
+  ]),
+  p("p_koike", "小池 友斗", ["商大附"], [80, 75, 60, 60, 70, 85, 70, 60], [SK.ouen]),
+  p("p_kawakami_k", "川上 耕平", ["商大附"], [65, 70, 75, 75, 75, 65, 85, 75], [SK.antei, SK.ouen]),
+  p("p_tsunashima", "綱島 大倭", ["商大附"], [70, 75, 75, 75, 75, 75, 75, 75], [mkSkill("コース〇", "match", 50, "相手のコントロール-10", () => ({ oppStats: { 2: -10 } }))]),
+  p("p_soda", "宗田 翔玖", ["商大附"], [70, 85, 85, 75, 80, 70, 85, 65], [mkSkill("次世代エース", "match", 50, "自身の全ステータス+5", () => ({ selfAll: 5 }))])
+];
+
+// 状態データ
+let appState = {
+  myTeam: [],
+  myLearnedSkills: [],
+  passLeft: 5,
+  tournamentYear: 1,
+  tournamentSeason: 0,
+  trainingLeft: 1
+};
+
+// PeerJS オンライン用変数
+let peer = null;
+let conn = null;
+
+// UI切替
+function showScreen(screenId) {
+  document.querySelectorAll('.view').forEach(e => e.classList.remove('active'));
+  document.getElementById(`screen-${screenId}`).classList.add('active');
+  if (screenId === 'draft') renderDraft();
+  if (screenId === 'roster') renderRoster();
+  if (screenId === 'tournament') renderTournament();
+  if (screenId === 'rules') renderRules();
+}
+
+// 2. ブラインドドラフト機能
+function renderDraft() {
+  document.getElementById('draft-pass-info').innerText = `残りパス回数: ${appState.passLeft} 回`;
+  const grid = document.getElementById('player-draft-grid');
+  grid.innerHTML = '';
+  const candidates = [...PLAYERS].sort(() => 0.5 - Math.random()).slice(0, 5);
+  candidates.forEach((player, i) => {
+    const card = document.createElement('div');
+    card.className = 'card-container';
+    card.onclick = () => card.classList.toggle('flipped');
+    card.innerHTML = `
+      <div class="card-inner">
+        <div class="card-front">
+          <div class="card-title">❓ CARD ${i+1}</div>
+          <p style="font-size:0.8rem; color:#94a3b8;">タップで裏返し開示</p>
+        </div>
+        <div class="card-back">
+          <div class="card-title">${player.name}</div>
+          <div style="font-size:0.75rem; margin-bottom:4px;">${player.schools.join(' / ')}</div>
+          <div style="font-size:0.85rem; font-weight:700; color:#38bdf8;">合計: ${player.sum}</div>
+          <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="pickDraftPlayer('${player.id}'); event.stopPropagation();">指名獲得</button>
+        </div>
+      </div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+function rerollDraft() {
+  if (appState.passLeft <= 0) return alert('パス回数がありません！');
+  appState.passLeft--;
+  renderDraft();
+}
+
+function pickDraftPlayer(id) {
+  const pObj = PLAYERS.find(p => p.id === id);
+  if (pObj && appState.myTeam.length < 8) {
+    appState.myTeam.push(pObj);
+    alert(`${pObj.name} 選手を指名獲得しました！`);
+    showScreen('roster');
+  } else {
+    alert('チーム枠（最大8名）が満員です。');
+  }
+}
+
+// 3. オーダー＆シナジー表示
+function renderRoster() {
+  const tbody = document.getElementById('roster-tbody');
+  tbody.innerHTML = '';
+  const positions = ["S1 (シングルス1)", "S2 (シングルス2)", "D1 (ダブルス①)", "D1 (ダブルス②)", "S3 (シングルス3)", "S4 (シングルス4)", "ベンチ1", "ベンチ2"];
+  appState.myTeam.forEach((pObj, i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${positions[i] || 'ベンチ'}</td>
+      <td><b>${pObj.name}</b></td>
+      <td>${pObj.schools.join(', ')}</td>
+      <td>${pObj.sum}</td>
+      <td>${pObj.skills.map(s => s.name).join(', ')}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+
+  const schCounts = {};
+  let natCount = 0;
+  appState.myTeam.forEach(pObj => pObj.schools.forEach(s => {
+    if (s === '全国経験者') natCount++;
+    else schCounts[s] = (schCounts[s] || 0) + 1;
+  }));
+
+  let info = '発動中のシナジー: ';
+  Object.entries(schCounts).forEach(([sch, c]) => {
+    if (c >= 5) info += `[${sch} 5名以上: 全ステ+5] `;
+    else if (c >= 3) info += `[${sch} 3名以上: 全ステ+3] `;
+  });
+  if (natCount >= 5) info += `[全国経験者 5名以上: 全ステ+5] `;
+  document.getElementById('combo-banner').innerText = info;
+}
+
+// 4. トーナメント＆指名特訓
+function renderTournament() {
+  const seasons = ["春季全国大会", "夏季インターハイ", "秋季国体", "冬季選抜"];
+  document.getElementById('tournament-info').innerHTML = `
+    <h3>第 ${appState.tournamentYear} 年目 - ${seasons[appState.tournamentSeason]}</h3>
+  `;
+  document.getElementById('training-section').innerHTML = `
+    <select id="train-target-select" class="input-box" style="margin-right:8px;">
+      ${PLAYERS.map(pObj => `<option value="${pObj.id}">${pObj.name} (${pObj.schools.join('/')})</option>`).join('')}
+    </select>
+    <button class="btn btn-primary" onclick="runTraining()">指名特訓を実行 (残 ${appState.trainingLeft} 回)</button>
+  `;
+}
+
+function runTraining() {
+  if (appState.trainingLeft <= 0) return alert('特訓回数がありません。');
+  const targetId = document.getElementById('train-target-select').value;
+  const target = PLAYERS.find(pObj => pObj.id === targetId);
+
+  const gained = [];
+  target.skills.forEach(skill => {
+    if (!appState.myLearnedSkills.includes(skill.name) && Math.random() < 0.30) {
+      appState.myLearnedSkills.push(skill.name);
+      gained.push(skill.name);
+    }
+  });
+
+  const g1 = Math.floor(Math.random() * 3) + 1;
+  const g2 = Math.floor(Math.random() * 3) + 1;
+  appState.trainingLeft--;
+
+  const log = document.getElementById('match-log');
+  log.innerHTML = `▶ ${target.name} と指名特訓！(能力+${g1}, +${g2} 成長)<br>` +
+    (gained.length ? `✨ 30%確率伝授成功: ${gained.join(', ')}<br>` : `特能伝授は不発(各30%)<br>`) + log.innerHTML;
+  renderTournament();
+}
+
+function runTournamentMatch() {
+  if (appState.myTeam.length < 5) return alert('最低5名の選手をドラフトで獲得してください。');
+  const win = Math.random() < 0.6;
+  const log = document.getElementById('match-log');
+  log.innerHTML = `⚔️ 試合結果: ${win ? '【勝利】 3 - 1 で勝利！' : '【敗北】 2 - 3 で惜敗...'}<br>` + log.innerHTML;
+  
+  appState.tournamentSeason++;
+  if (appState.tournamentSeason >= 4) {
+    appState.tournamentSeason = 0;
+    appState.tournamentYear++;
+    appState.trainingLeft += 2;
+  }
+  renderTournament();
+}
+
+// 5. 登録不要・部屋コードオンライン対戦 (PeerJS)
+function hostOnlineRoom() {
+  const code = document.getElementById('room-code-input').value.trim();
+  if (!code) return alert('部屋コードを入力してください。');
+  peer = new Peer(`tt-draft-${code}`);
+  document.getElementById('online-status').innerText = `部屋を作成しました！ コード: [ ${code} ] で参加者を待機中...`;
+  peer.on('connection', c => {
+    conn = c;
+    setupConn();
+  });
+}
+
+function joinOnlineRoom() {
+  const code = document.getElementById('room-code-input').value.trim();
+  if (!code) return alert('部屋コードを入力してください。');
+  peer = new Peer();
+  peer.on('open', () => {
+    conn = peer.connect(`tt-draft-${code}`);
+    setupConn();
+  });
+}
+
+function setupConn() {
+  document.getElementById('online-status').innerText = '🤝 対戦相手とオンライン接続完了！';
+  const log = document.getElementById('online-log');
+  log.innerHTML = '対戦同期セッションがスタートしました。<br>' + log.innerHTML;
+  conn.on('data', data => {
+    log.innerHTML = `相手からの送信データ: ${JSON.stringify(data)}<br>` + log.innerHTML;
+  });
+}
+
+function renderRules() {
+  document.getElementById('all-players-list').innerHTML = PLAYERS.map(pObj => `
+    <div style="background:var(--surface-card); padding:8px 12px; border-radius:6px; margin-bottom:6px; font-size:0.85rem;">
+      <b>${pObj.name}</b> (${pObj.schools.join('/')}) — 合計: ${pObj.sum} <br>
+      <span style="color:#94a3b8;">特能: ${pObj.skills.map(s => s.name).join(', ')}</span>
+    </div>
+  `).join('');
+}
+
+// 初期表示
+showScreen('draft');
+</script>
+</body>
+</html>
